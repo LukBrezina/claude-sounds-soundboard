@@ -23,6 +23,7 @@ class SoundboardCLI {
       { name: 'PermissionRequest', desc: 'Plays when Claude requests permission' },
       { name: 'Stop', desc: 'Plays when Claude stops generating' }
     ];
+    this.importedConfig = null; // Stores imported sound configuration
   }
 
   async fetchBoardList() {
@@ -141,7 +142,7 @@ class SoundboardCLI {
     }
   }
 
-  async selectSoundsForHook(hookType, description, allSounds, existingSoundPaths) {
+  async selectSoundsForHook(hookType, description, allSounds, existingSoundPaths, importedSoundNames) {
     console.log(chalk.bold.cyan(`\n📢 ${hookType}`));
     console.log(chalk.gray(description));
 
@@ -149,21 +150,34 @@ class SoundboardCLI {
     let selectedIndices = new Set();
     let statusMessage = '';
 
-    // Pre-select sounds that are already configured
+    // Build list of sound names to pre-select (from existing config or imported config)
+    const soundNamesToSelect = [];
+
+    // Add existing configured sounds
     if (existingSoundPaths && existingSoundPaths.length > 0) {
       console.log(chalk.gray(`\nDebug: Found ${existingSoundPaths.length} existing paths`));
       const basenames = existingSoundPaths.map(p => path.basename(p, path.extname(p)));
       console.log(chalk.gray(`Debug: Looking for basenames: ${basenames.join(', ')}`));
+      soundNamesToSelect.push(...basenames);
+    }
 
+    // Add imported sound names
+    if (importedSoundNames && importedSoundNames.length > 0) {
+      console.log(chalk.gray(`\nDebug: Found ${importedSoundNames.length} imported sounds`));
+      console.log(chalk.gray(`Debug: Looking for: ${importedSoundNames.join(', ')}`));
+      soundNamesToSelect.push(...importedSoundNames);
+    }
+
+    // Pre-select sounds based on the combined list
+    if (soundNamesToSelect.length > 0) {
       allSounds.forEach((sound, index) => {
         const normalizedName = sound.name.replace(/[^a-z0-9]/gi, '-').toLowerCase();
 
-        // Check if any existing path contains this sound (match without extension)
-        const matched = existingSoundPaths.some(p => {
-          const basename = path.basename(p, path.extname(p));
-          const matches = basename === normalizedName;
+        // Check if this sound matches any of the names to select
+        const matched = soundNamesToSelect.some(name => {
+          const matches = name === normalizedName;
           if (matches) {
-            console.log(chalk.gray(`Debug: MATCH! "${sound.name}" -> "${normalizedName}" == "${basename}"`));
+            console.log(chalk.gray(`Debug: MATCH! "${sound.name}" -> "${normalizedName}" == "${name}"`));
           }
           return matches;
         });
@@ -428,7 +442,270 @@ class SoundboardCLI {
     }
   }
 
-  async run() {
+  async exportToGist() {
+    console.log(chalk.bold.cyan('\n📤 Export Configuration to GitHub Gist\n'));
+
+    let spinner = ora('Checking GitHub CLI...').start();
+
+    try {
+      // Check if gh CLI is installed and authenticated
+      try {
+        await execAsync('gh --version');
+        await execAsync('gh auth status');
+      } catch (error) {
+        spinner.fail('GitHub CLI not found or not authenticated');
+        console.log(chalk.red('\nPlease install and authenticate with GitHub CLI:'));
+        console.log(chalk.gray('  Install: brew install gh'));
+        console.log(chalk.gray('  Login: gh auth login\n'));
+        return;
+      }
+
+      spinner.text = 'Reading current configuration...';
+
+      const settings = await this.readSettings();
+      const currentHooks = await this.getCurrentHooks();
+
+      if (!settings.hooks || Object.keys(settings.hooks).length === 0) {
+        spinner.fail('No hooks configured to export');
+        console.log(chalk.yellow('\nConfigure some soundboard hooks first before exporting.'));
+        return;
+      }
+
+      spinner.succeed('Configuration loaded');
+
+      // Extract just the sound names (not full paths) for each hook type
+      const hookSounds = {};
+      for (const [hookType, paths] of Object.entries(currentHooks)) {
+        if (paths && paths.length > 0) {
+          // Extract just the filename without extension
+          hookSounds[hookType] = paths.map(p => {
+            const filename = path.basename(p, path.extname(p));
+            return filename;
+          });
+        }
+      }
+
+      // Prepare export data (only hook types and sound names, no user paths)
+      const exportData = {
+        version: '2.0.0',
+        exportedAt: new Date().toISOString(),
+        hookSounds: hookSounds
+      };
+
+      // Ask for visibility
+      const { isPublic } = await inquirer.prompt([
+        {
+          type: 'confirm',
+          name: 'isPublic',
+          message: 'Create a public gist?',
+          default: true
+        }
+      ]);
+
+      // Write to temp file with the exact filename we want in the gist
+      const tempDir = path.join('/tmp', `claude-soundboard-${Date.now()}`);
+      await fs.mkdir(tempDir, { recursive: true });
+      const tempFile = path.join(tempDir, 'claude-soundboard-config.json');
+      await fs.writeFile(tempFile, JSON.stringify(exportData, null, 2));
+
+      spinner = ora('Creating gist...').start();
+
+      const visibility = isPublic ? '--public' : '';
+      const { stdout } = await execAsync(
+        `gh gist create "${tempFile}" --desc "Claude Code Soundboard Configuration" ${visibility}`
+      );
+
+      // Clean up temp file and directory
+      await fs.unlink(tempFile);
+      await fs.rmdir(tempDir);
+
+      const gistUrl = stdout.trim();
+      spinner.succeed('Gist created successfully!');
+
+      console.log(chalk.bold.green('\n✨ Export Complete!\n'));
+      console.log(chalk.cyan('Gist URL: ') + chalk.bold(gistUrl));
+      console.log(chalk.gray('\nShare this URL to let others import your configuration.'));
+
+    } catch (error) {
+      spinner.fail('Export failed');
+      console.error(chalk.red('Error:'), error.message);
+    }
+  }
+
+  async importFromGist() {
+    console.log(chalk.bold.cyan('\n📥 Import Configuration from GitHub Gist\n'));
+
+    const { gistInput } = await inquirer.prompt([
+      {
+        type: 'input',
+        name: 'gistInput',
+        message: 'Enter Gist URL or ID:',
+        validate: (input) => input.trim().length > 0 || 'Please enter a valid Gist URL or ID'
+      }
+    ]);
+
+    // Extract Gist ID from URL or use as-is
+    let gistId = gistInput.trim();
+    const urlMatch = gistInput.match(/gist\.github\.com\/[^\/]+\/([a-f0-9]+)/);
+    if (urlMatch) {
+      gistId = urlMatch[1];
+    }
+
+    let spinner = ora('Checking GitHub CLI...').start();
+
+    try {
+      // Check if gh CLI is installed
+      try {
+        await execAsync('gh --version');
+      } catch (error) {
+        spinner.fail('GitHub CLI not found');
+        console.log(chalk.red('\nPlease install GitHub CLI:'));
+        console.log(chalk.gray('  Install: brew install gh\n'));
+        return;
+      }
+
+      spinner.text = 'Fetching gist...';
+
+      // Fetch gist content using gh CLI
+      const { stdout } = await execAsync(`gh gist view ${gistId} --raw --filename "claude-soundboard-config.json"`);
+
+      if (!stdout || stdout.trim().length === 0) {
+        spinner.fail('Invalid gist - config file not found');
+        console.log(chalk.red('\nThis gist does not contain "claude-soundboard-config.json".'));
+        return;
+      }
+
+      const importData = JSON.parse(stdout);
+
+      if (!importData.hookSounds || Object.keys(importData.hookSounds).length === 0) {
+        spinner.fail('Invalid configuration format');
+        console.log(chalk.red('\nExpected "hookSounds" field in the configuration.'));
+        return;
+      }
+
+      const hookSounds = importData.hookSounds;
+
+      const soundsDir = path.join(process.env.HOME, '.claude', 'sounds');
+
+      // Collect all unique sound names from the config
+      const allSoundNames = new Set();
+      for (const sounds of Object.values(hookSounds)) {
+        sounds.forEach(name => allSoundNames.add(name));
+      }
+
+      // Check which sound files are missing
+      spinner.text = 'Checking for missing sound files...';
+      const missingSounds = [];
+      for (const soundName of allSoundNames) {
+        const filePath = path.join(soundsDir, `${soundName}.mp3`);
+        try {
+          await fs.access(filePath);
+        } catch {
+          missingSounds.push(soundName);
+        }
+      }
+
+      // Download missing sounds
+      if (missingSounds.length > 0) {
+        spinner.text = 'Loading available sounds...';
+        const allSounds = await this.fetchAllSounds();
+
+        if (allSounds.length === 0) {
+          spinner.fail('Failed to load sounds from soundboard');
+          return;
+        }
+
+        // Find and download missing sounds
+        const soundsToDownload = [];
+        for (const soundName of missingSounds) {
+          const sound = allSounds.find(s => {
+            const normalized = s.name.replace(/[^a-z0-9]/gi, '-').toLowerCase();
+            return normalized === soundName;
+          });
+
+          if (sound) {
+            soundsToDownload.push(sound);
+          } else {
+            console.log(chalk.yellow(`\n⚠️  Could not find sound: ${soundName}`));
+          }
+        }
+
+        if (soundsToDownload.length > 0) {
+          spinner.text = `Downloading ${soundsToDownload.length} missing sound(s)...`;
+          await this.downloadSounds(soundsToDownload, soundsDir);
+        }
+      }
+
+      spinner.text = 'Applying configuration...';
+
+      const settings = await this.readSettings();
+      if (!settings.hooks) {
+        settings.hooks = {};
+      }
+
+      const allHookTypeNames = this.hookTypes.map(h => h.name);
+
+      // Clear all existing hooks
+      for (const hookType of allHookTypeNames) {
+        delete settings.hooks[hookType];
+      }
+
+      // Create new hooks based on imported config
+      for (const [hookType, soundNames] of Object.entries(hookSounds)) {
+        if (!soundNames || soundNames.length === 0) continue;
+
+        const filePaths = soundNames.map(name => path.join(soundsDir, `${name}.mp3`));
+
+        let command;
+        if (filePaths.length === 1) {
+          command = `(afplay "${filePaths[0]}" > /dev/null 2>&1 &)`;
+        } else {
+          const pathsStr = filePaths.map(p => `"${p}"`).join(' ');
+          command = `(sounds=(${pathsStr}); afplay "\${sounds[$RANDOM % \${#sounds[@]}]}" > /dev/null 2>&1 &)`;
+        }
+
+        settings.hooks[hookType] = [{
+          hooks: [{
+            type: 'command',
+            command: command
+          }]
+        }];
+      }
+
+      await this.writeSettings(settings);
+
+      spinner.succeed('Configuration imported!');
+
+      console.log(chalk.bold.green('\n✨ Import Complete!\n'));
+      console.log(chalk.gray('Restart Claude Code to apply changes.'));
+
+    } catch (error) {
+      spinner.fail('Import failed');
+      console.error(chalk.red('Error:'), error.message);
+    }
+  }
+
+  async showMainMenu() {
+    console.log(chalk.bold.cyan('\n🎵 Claude Soundboard CLI\n'));
+
+    const { action } = await inquirer.prompt([
+      {
+        type: 'list',
+        name: 'action',
+        message: 'What would you like to do?',
+        choices: [
+          { name: '🎨 Configure soundboard hooks', value: 'configure' },
+          { name: '📤 Export config to GitHub Gist', value: 'export' },
+          { name: '📥 Import config from GitHub Gist', value: 'import' },
+          { name: '❌ Exit', value: 'exit' }
+        ]
+      }
+    ]);
+
+    return action;
+  }
+
+  async runConfigureMode() {
     console.log(chalk.bold.cyan('\n🎵 Claude Soundboard Setup\n'));
     console.log(chalk.gray('Configure sound hooks for each notification type\n'));
 
@@ -449,11 +726,15 @@ class SoundboardCLI {
     const allSelectedSounds = new Set();
 
     for (const hookType of this.hookTypes) {
+      // Get imported sound names for this hook type (if any)
+      const importedSoundNames = this.importedConfig?.[hookType.name] || null;
+
       const selectedSounds = await this.selectSoundsForHook(
         hookType.name,
         hookType.desc,
         allSounds,
-        currentHooks[hookType.name]
+        currentHooks[hookType.name],
+        importedSoundNames
       );
 
       if (selectedSounds.length > 0) {
@@ -514,6 +795,31 @@ class SoundboardCLI {
 
     console.log(chalk.gray(`\nSounds saved to: ${outputDir}`));
     console.log(chalk.gray('Restart Claude Code to apply changes.'));
+
+    // Clear imported config after use
+    this.importedConfig = null;
+  }
+
+  async run() {
+    const action = await this.showMainMenu();
+
+    if (action === 'exit') {
+      console.log(chalk.gray('\nGoodbye! 👋\n'));
+      return;
+    }
+
+    if (action === 'export') {
+      await this.exportToGist();
+      return;
+    }
+
+    if (action === 'import') {
+      await this.importFromGist();
+      return;
+    }
+
+    // Configure mode
+    await this.runConfigureMode();
   }
 }
 

@@ -36,6 +36,35 @@ That's it! The CLI will:
 - ✅ Deselect to remove sounds from hooks
 - ✅ Auto-downloads and configures everything
 - ✅ No complicated menus or multiple steps per hook
+- ✅ **Export/Import configurations via GitHub Gist**
+- ✅ Share your soundboard setup with others
+
+## Export/Import Configurations
+
+Share your soundboard configurations with others using GitHub Gists!
+
+### Prerequisites
+
+Install and authenticate with GitHub CLI:
+```bash
+brew install gh
+gh auth login
+```
+
+### Export to Gist
+
+1. Run the CLI and select **"Export config to GitHub Gist"**
+2. Choose whether to create a public or private gist
+3. Get a shareable Gist URL
+
+### Import from Gist
+
+1. Run the CLI and select **"Import config from GitHub Gist"**
+2. Enter the Gist URL or ID
+3. Preview the configuration before importing
+4. Confirm to apply the configuration
+
+**Note**: Only hook configurations are exported/imported, not the actual sound files. After importing, you may need to run the configure step to download the sound files.
 
 ## File Locations
 
