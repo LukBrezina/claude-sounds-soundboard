@@ -4,7 +4,7 @@
   "description": "Simple terminal UI to configure sound hooks for Claude Code",
   "main": "index.js",
   "bin": {
-    "claude-soundboard": "./index.js"
+    "claude-soundboard-cli": "./index.js"
   },
   "type": "module",
   "scripts": {
