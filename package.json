@@ -1,0 +1,32 @@
+{
+  "name": "claude-soundboard-cli",
+  "version": "2.0.0",
+  "description": "Simple terminal UI to configure sound hooks for Claude Code",
+  "main": "index.js",
+  "bin": {
+    "claude-soundboard": "./index.js"
+  },
+  "type": "module",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "keywords": [
+    "claude",
+    "soundboard",
+    "cli",
+    "hooks",
+    "sounds"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "axios": "^1.6.7",
+    "chalk": "^5.3.0",
+    "cheerio": "^1.0.0-rc.12",
+    "express": "^5.2.1",
+    "inquirer": "^9.2.15",
+    "node-fetch": "^3.3.2",
+    "open": "^11.0.0",
+    "ora": "^8.0.1"
+  }
+}
